@@ -92,6 +92,7 @@ const COLUMN_GUIDE_STEP = 450;
 const COLUMN_GUIDE_HEIGHT = 2500;
 const COLUMN_GUIDE_INSET = 40;
 const INTERNAL_PASTE_OFFSET = 25;
+const DEFAULT_ERASER_SIZE = 16;
 const SIM_EMBED_DEFAULT_W = 640;
 const SIM_EMBED_DEFAULT_H = 440;
 const SIM_EMBED_MIN_W = 260;
@@ -366,7 +367,7 @@ const state = {
   tool: 'cursor',
   penColor: '#050038',
   penWidth: 4,
-  eraserSize: 32,
+  eraserSize: DEFAULT_ERASER_SIZE,
   cursorColor: colorForUser(initial.userId)
 };
 
@@ -509,9 +510,11 @@ const objectOrder = new Map();
 let nextObjectOrder = 0;
 const deferredEdits = new Map();
 const finishedTextEdits = new WeakSet();
-const objectClipboard = { json: null, count: 0, pasteCount: 0 };
+const BOARD_CLIPBOARD_KEY = 'miro-board-clipboard-v1';
+const BOARD_CLIPBOARD_PREFIX = 'NeMiroV/';
+let objectClipboard = null;
+let lastObjectPaste = null;
 let stickerEditing = null;
-const clipboardMarker = 'NeMiroV/' + state.userId;
 let pasteFallbackTimer = null;
 let fallbackPasted = false;
 let systemCopyAvailable = false;
@@ -1444,10 +1447,12 @@ function syncToolState() {
 
 function selectTool(tool) {
   if (isErasing) endEraserGesture();
+  const enteringEraser = tool === 'eraser' && state.tool !== 'eraser';
   if (tool !== state.tool && arrowDraft) cancelArrowGesture();
   closeShapeMenu();
   state.tool = tool;
   syncToolState();
+  if (enteringEraser) setEraserSize(DEFAULT_ERASER_SIZE);
   $$('.tool-btn[data-tool]').forEach(btn => {
     const active = btn.dataset.tool === tool;
     btn.classList.toggle('is-active', active);
@@ -1538,7 +1543,7 @@ function setPenWidth(width) {
 }
 
 function setEraserSize(size) {
-  const value = clamp(Math.round(Number(size) || 32), 10, 80);
+  const value = clamp(Math.round(Number(size) || DEFAULT_ERASER_SIZE), 10, 80);
   state.eraserSize = value;
   eraserSizeLabel.textContent = value + ' px';
   if (eraserSizeRange.value !== String(value)) eraserSizeRange.value = String(value);
@@ -1960,12 +1965,39 @@ function objectTouchedByEraser(obj, center, radius) {
   return preciseEraserHit(obj, center, radius);
 }
 
+function eraseGraphInk(graph, point, radius) {
+  const cfg = graph.graphConfig;
+  if (!cfg?.axisVersion || !cfg.ink?.length) return 0;
+  const children = graph.getObjects();
+  // makeAxes appends the ink paths after the axes, labels, and curves.
+  const inkPaths = children.slice(-cfg.ink.length);
+  // Child bounds in Fabric are group-local. The precise hit test uses scene coordinates.
+  const ink = cfg.ink.filter((_, i) => !preciseEraserHit(inkPaths[i], point, radius));
+  const removed = cfg.ink.length - ink.length;
+  if (!removed) return 0;
+
+  const id = ensureObjectId(graph);
+  let change = erasedChanges.find(change => change.id === id);
+  if (!change) {
+    change = { id, before: captureObjectState(graph), after: null };
+    erasedChanges.push(change);
+  }
+  const updated = replaceAxes(graph, { ...cfg, ink }, false, null);
+  syncObjectToFirebase(updated);
+  change.after = serializeObject(updated);
+  return removed;
+}
+
 function eraseAtPoint(point) {
   if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return 0;
   const radius = Math.max(1, state.eraserSize / 2);
   let removed = 0;
   canvas.getObjects().slice().forEach((obj) => {
     if (!objectTouchedByEraser(obj, point, radius)) return;
+    if (obj.graphConfig || obj.customType === 'graph-axes') {
+      removed += eraseGraphInk(obj, point, radius);
+      return;
+    }
     const id = ensureObjectId(obj);
     if (!erasedChanges.some(change => change.id === id)) {
       erasedChanges.push({ id, before: captureObjectState(obj), after: null });
@@ -3827,9 +3859,13 @@ function copySelectionToInternalClipboard() {
     : 1;
   if (!count) return false;
 
-  objectClipboard.json = JSON.parse(JSON.stringify(active.toObject(OBJECT_SERIALIZE_PROPS)));
-  objectClipboard.count = count;
-  objectClipboard.pasteCount = 0;
+  objectClipboard = {
+    marker: BOARD_CLIPBOARD_PREFIX + uuid(),
+    boardId: state.currentBoardId,
+    json: cloneJSON(active.toObject(OBJECT_SERIALIZE_PROPS))
+  };
+  clearTimeout(pasteFallbackTimer);
+  fallbackPasted = false;
   systemCopyAvailable = false;
   showToast('Скопировано: ' + count + ' ' + plural(count, 'объект', 'объекта', 'объектов'));
   return true;
@@ -3863,22 +3899,39 @@ document.addEventListener('copy', event => {
   copiedByKey = false;
   // Setting text during the native copy event needs no async clipboard permission.
   try {
-    event.clipboardData.setData('text/plain', clipboardMarker);
+    event.clipboardData.setData('text/plain', objectClipboard.marker);
     event.preventDefault();
     systemCopyAvailable = true;
   } catch (_) { /* The in-memory copy is already available. */ }
+  if (systemCopyAvailable) {
+    // Tabs on the same origin share the payload. The system clipboard carries only its token.
+    try { localStorage.setItem(BOARD_CLIPBOARD_KEY, JSON.stringify(objectClipboard)); } catch (_) {}
+  }
 });
 
-function pasteInternalClipboard() {
-  if (!objectClipboard.json) return false;
+function readBoardClipboard(marker) {
+  if (!marker.startsWith(BOARD_CLIPBOARD_PREFIX)) return null;
+  if (objectClipboard?.marker === marker) return objectClipboard;
+  try {
+    const shared = JSON.parse(localStorage.getItem(BOARD_CLIPBOARD_KEY));
+    if (shared?.marker === marker && shared.json) return shared;
+  } catch (_) {}
+  return null;
+}
+
+function pasteInternalClipboard(clipboard) {
+  if (!clipboard?.json) return false;
   if (activeModal || isEditingText()) return false;
 
   // Fabric's enlivenObjects mutates the passed JSON (removes `objects` for
   // active selections), so keep the clipboard itself untouched.
-  const json = JSON.parse(JSON.stringify(objectClipboard.json));
+  const json = cloneJSON(clipboard.json);
   const session = boardDataSession;
-  objectClipboard.pasteCount += 1;
-  const offset = INTERNAL_PASTE_OFFSET * objectClipboard.pasteCount;
+  const boardId = state.currentBoardId;
+  const previousPaste = lastObjectPaste;
+  const repeat = previousPaste?.marker === clipboard.marker && previousPaste.boardId === boardId;
+  const paste = { marker: clipboard.marker, boardId, count: repeat ? previousPaste.count + 1 : 1 };
+  lastObjectPaste = paste;
 
   try {
     fabric.util.enlivenObjects([json], (objects) => {
@@ -3886,6 +3939,17 @@ function pasteInternalClipboard() {
       const pasted = objects && objects[0];
       if (!pasted) return;
       hydrateCustomObjectData(pasted, json);
+
+      const crossBoard = clipboard.boardId !== boardId;
+      const offset = INTERNAL_PASTE_OFFSET * (crossBoard ? paste.count - 1 : paste.count);
+      let dx = offset;
+      let dy = offset;
+      if (crossBoard) {
+        const source = pasted.getCenterPoint();
+        const destination = getViewportCenter();
+        dx += destination.x - source.x;
+        dy += destination.y - source.y;
+      }
 
       let items = [pasted];
       if (pasted.type === 'activeSelection' && typeof pasted._restoreObjectsState === 'function') {
@@ -3897,8 +3961,8 @@ function pasteInternalClipboard() {
       items.forEach((obj) => {
         obj.miroId = null;
         obj.set({
-          left: (obj.left || 0) + offset,
-          top: (obj.top || 0) + offset
+          left: (obj.left || 0) + dx,
+          top: (obj.top || 0) + dy
         });
         obj.setCoords();
         ensureObjectId(obj);
@@ -3922,7 +3986,7 @@ function pasteInternalClipboard() {
       showToast('Вставлено: ' + pastedObjects.length + ' ' + plural(pastedObjects.length, 'объект', 'объекта', 'объектов'));
     });
   } catch (err) {
-    objectClipboard.pasteCount = Math.max(0, objectClipboard.pasteCount - 1);
+    if (lastObjectPaste === paste) lastObjectPaste = previousPaste;
     console.error(err);
     showToast('Не удалось вставить объекты', 'error');
     return false;
@@ -3932,14 +3996,15 @@ function pasteInternalClipboard() {
 }
 
 function schedulePasteFallback() {
-  if (!objectClipboard.json || systemCopyAvailable) return;
+  if (!objectClipboard || systemCopyAvailable) return;
   if (activeModal || isEditingText() || isEditable(document.activeElement)) return;
 
   clearTimeout(pasteFallbackTimer);
   fallbackPasted = false;
+  const session = boardDataSession;
   pasteFallbackTimer = setTimeout(() => {
-    if (boardAccess !== 'ready' || isEditable(document.activeElement)) return;
-    fallbackPasted = pasteInternalClipboard();
+    if (session !== boardDataSession || boardAccess !== 'ready' || isEditable(document.activeElement)) return;
+    fallbackPasted = pasteInternalClipboard(objectClipboard);
   }, 350);
 }
 
@@ -5657,7 +5722,33 @@ const handles=ends.map(end=>{
   return btn;
 });
 
+const deleteGraphBtn = $('#deleteGraph');
+deleteGraphBtn.addEventListener('click', () => {
+  const active = canvas.getActiveObject();
+  if (state.tool === 'cursor' && !spaceDown && (active?.graphConfig || active?.customType === 'graph-axes')) {
+    deleteSelection();
+  }
+});
+
+function positionGraphDeleteButton() {
+  const active = canvas.getActiveObject();
+  const graphSelected = (active?.graphConfig || active?.customType === 'graph-axes') && state.tool === 'cursor' && !spaceDown;
+  deleteGraphBtn.hidden = !graphSelected;
+  if (!graphSelected) return;
+  const bounds = active.getBoundingRect(true, true);
+  const corner = fabric.util.transformPoint(new fabric.Point(bounds.left + bounds.width, bounds.top), canvas.viewportTransform);
+  deleteGraphBtn.style.left = (corner.x + 14) + 'px';
+  deleteGraphBtn.style.top = (corner.y - 14) + 'px';
+}
+
+canvas.on({
+  'selection:created': positionGraphDeleteButton,
+  'selection:updated': positionGraphDeleteButton,
+  'selection:cleared': positionGraphDeleteButton
+});
+
 function positionGraphUI() {
+  positionGraphDeleteButton();
   const active=canvas.getActiveObject(), cfg=active?.graphConfig;
   const visible=cfg?.axisVersion && state.tool==='cursor' && !spaceDown;
   handles.forEach((btn,i)=>{
@@ -7593,9 +7684,11 @@ document.addEventListener('paste', (event) => {
   } catch (_) {
     clipboardText = '';
   }
-  if (objectClipboard.json && (!clipboardText || clipboardText === clipboardMarker)) {
+  const boardClipboard = clipboardText ? readBoardClipboard(clipboardText) :
+    (!systemCopyAvailable && event.clipboardData?.types.length === 0 ? objectClipboard : null);
+  if (boardClipboard) {
     event.preventDefault();
-    if (!alreadyPasted) pasteInternalClipboard();
+    if (!alreadyPasted) pasteInternalClipboard(boardClipboard);
     return;
   }
   const linkUrl = normalizeLinkUrl(clipboardText.trim());

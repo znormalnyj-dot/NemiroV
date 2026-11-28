@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru" data-build="536dec8f2bb3bebe">
+<html lang="ru" data-build="7798f11382d2bc52">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -10,9 +10,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link id="tailwindFallback" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css"
         media="print" onload="this.media='all'" onerror="this.onerror=null;this.href='https://unpkg.com/tailwindcss@2.2.19/dist/tailwind.min.css'" />
-  <script src="assets/js/tailwind-config.js?v=536dec8f2bb3bebe"></script>
+  <script src="assets/js/tailwind-config.js?v=7798f11382d2bc52"></script>
   <script async src="https://cdn.tailwindcss.com" onload="configureTailwind()"></script>
-  <link rel="stylesheet" href="assets/styles/board.css?v=536dec8f2bb3bebe" />
+  <link rel="stylesheet" href="assets/styles/board.css?v=7798f11382d2bc52" />
 </head>
 <body>
   <div id="app" class="relative h-[100dvh] w-full overflow-hidden text-ink antialiased">
@@ -25,6 +25,7 @@
     </div>
 
     <div id="axisHandles"></div>
+    <button id="deleteGraph" type="button" hidden title="Удалить график" aria-label="Удалить график">×</button>
     <section id="axisEditor" hidden aria-label="Функции графика">
       <div class="axis-editor-header">
         <h2>Функции графика</h2>
@@ -243,16 +244,16 @@
 
               <div class="mt-4 flex items-center justify-between">
                 <p class="text-[9.5px] font-semibold uppercase tracking-[0.09em] text-[#9a9aae]">Размер</p>
-                <span id="eraserSizeLabel" class="text-[10px] font-medium text-[#6b6b7e]">32 px</span>
+                <span id="eraserSizeLabel" class="text-[10px] font-medium text-[#6b6b7e]">16 px</span>
               </div>
-              <input id="eraserSizeRange" type="range" min="10" max="80" step="1" value="32" class="eraser-range mt-2 w-full" aria-label="Размер ластика" />
+              <input id="eraserSizeRange" type="range" min="10" max="80" step="1" value="16" class="eraser-range mt-2 w-full" aria-label="Размер ластика" />
 
               <div class="mt-3 grid grid-cols-3 gap-1.5">
-                <button type="button" class="eraser-preset" data-eraser-size="16">
+                <button type="button" class="eraser-preset is-active" data-eraser-size="16">
                   <span class="eraser-preset-dot" style="width:8px;height:8px"></span>
                   <span>Маленький</span>
                 </button>
-                <button type="button" class="eraser-preset is-active" data-eraser-size="32">
+                <button type="button" class="eraser-preset" data-eraser-size="32">
                   <span class="eraser-preset-dot" style="width:14px;height:14px"></span>
                   <span>Средний</span>
                 </button>
@@ -629,8 +630,8 @@
     </div>
   </div>
 
-  <script src="assets/js/libraries.js?v=536dec8f2bb3bebe"></script>
-  <script src="assets/js/board.js?v=536dec8f2bb3bebe"></script>
-  <script src="assets/js/check-update.js?v=536dec8f2bb3bebe"></script>
+  <script src="assets/js/libraries.js?v=7798f11382d2bc52"></script>
+  <script src="assets/js/board.js?v=7798f11382d2bc52"></script>
+  <script src="assets/js/check-update.js?v=7798f11382d2bc52"></script>
 </body>
 </html>
