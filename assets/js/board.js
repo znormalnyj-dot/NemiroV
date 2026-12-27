@@ -1884,7 +1884,7 @@ function objectLocalPolyline(obj) {
 
 function preciseEraserHit(obj, center, radius) {
   const type = objectTypeOf(obj);
-  if (TEXT_OBJECT_TYPES.includes(type) || type === 'image' || type === 'group') return true;
+  if (TEXT_OBJECT_TYPES.includes(type) || type === 'group') return true;
 
   const strokeHalf = strokeHalfWidthInScene(obj);
 
@@ -1953,7 +1953,7 @@ function preciseEraserHit(obj, center, radius) {
 }
 
 function objectTouchedByEraser(obj, center, radius) {
-  if (!obj || obj.miroBack === true || obj.customType === 'sim-embed') return false;
+  if (!obj || obj.miroBack === true || obj.customType === 'sim-embed' || objectTypeOf(obj) === 'image') return false;
   let bounds;
   try {
     bounds = obj.getBoundingRect(true, true);
@@ -2826,7 +2826,7 @@ function receiveObject(id, raw) {
   const existing = findObjectById(id);
   const sticker = stickerEditing && stickerEditing.meta.miroId === id ? stickerEditing : null;
   if (!raw) {
-    objectOrder.delete(id);
+    // Keep the layer until the board closes so undo restores it below later strokes.
     pendingObjects.delete(id);
     observedObjects.delete(id);
     deferredEdits.delete(id);
@@ -5723,18 +5723,25 @@ const handles=ends.map(end=>{
 });
 
 const deleteGraphBtn = $('#deleteGraph');
+function selectionDeleteLabel(active) {
+  if (!active || state.tool !== 'cursor' || spaceDown) return '';
+  if (objectTypeOf(active) === 'image') return 'Удалить изображение';
+  return active.graphConfig || active.customType === 'graph-axes' ? 'Удалить график' : '';
+}
+
 deleteGraphBtn.addEventListener('click', () => {
-  const active = canvas.getActiveObject();
-  if (state.tool === 'cursor' && !spaceDown && (active?.graphConfig || active?.customType === 'graph-axes')) {
-    deleteSelection();
-  }
+  if (selectionDeleteLabel(canvas.getActiveObject())) deleteSelection();
 });
 
 function positionGraphDeleteButton() {
   const active = canvas.getActiveObject();
-  const graphSelected = (active?.graphConfig || active?.customType === 'graph-axes') && state.tool === 'cursor' && !spaceDown;
-  deleteGraphBtn.hidden = !graphSelected;
-  if (!graphSelected) return;
+  const label = selectionDeleteLabel(active);
+  deleteGraphBtn.hidden = !label;
+  if (!label) return;
+  if (deleteGraphBtn.title !== label) {
+    deleteGraphBtn.title = label;
+    deleteGraphBtn.setAttribute('aria-label', label);
+  }
   const bounds = active.getBoundingRect(true, true);
   const corner = fabric.util.transformPoint(new fabric.Point(bounds.left + bounds.width, bounds.top), canvas.viewportTransform);
   deleteGraphBtn.style.left = (corner.x + 14) + 'px';
