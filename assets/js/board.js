@@ -642,6 +642,7 @@ const boardGateIconLoading = $('#boardGateIconLoading');
 const renameBoardBtn = $('#renameBoardBtn');
 const clearBoardBtn = $('#clearBoardBtn');
 const downloadPngBtn = $('#downloadPngBtn');
+const downloadPdfBtn = $('#downloadPdfBtn');
 
 // src/board/boards/access.js
 function refreshIcons() {
@@ -766,8 +767,10 @@ function syncBoardAccessUI() {
   renameBoardBtn.setAttribute('aria-disabled', String(blocked));
   clearBoardBtn.disabled = blocked;
   clearBoardBtn.setAttribute('aria-disabled', String(blocked));
-  downloadPngBtn.disabled = blocked;
-  downloadPngBtn.setAttribute('aria-disabled', String(blocked));
+  for (const button of [downloadPngBtn, downloadPdfBtn]) {
+    button.disabled = blocked;
+    button.setAttribute('aria-disabled', String(blocked));
+  }
 
   if (blocked) {
     canvas.isDrawingMode = false;
@@ -7760,43 +7763,110 @@ window.addEventListener('drop', (event) => {
   addImageFiles(files);
 });
 
-/* ---------- PNG export ---------- */
+/* ---------- Board downloads ---------- */
 
-downloadPngBtn.addEventListener('click', () => {
+function renderBoardForPdf() {
+  const objects = canvas.getObjects().filter(obj =>
+    obj.visible && !obj.excludeFromExport && obj.customType !== 'sim-embed');
+  if (!objects.length) return null;
+
+  // Active selection members use coordinates relative to the selection.
+  const bounds = new Set(objects.map(obj => obj.group || obj));
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const obj of bounds) {
+    const box = obj.getBoundingRect(true, true);
+    left = Math.min(left, box.left);
+    top = Math.min(top, box.top);
+    right = Math.max(right, box.left + box.width);
+    bottom = Math.max(bottom, box.top + box.height);
+  }
+  const margin = 24;
+  const width = right - left + margin * 2;
+  const height = bottom - top + margin * 2;
+  // Limit peak memory even on a large, sparsely populated board.
+  const scale = Math.min(3, 8192 / Math.max(width, height), Math.sqrt(12000000 / (width * height)));
+  const out = document.createElement('canvas');
+  out.width = Math.ceil(width * scale);
+  out.height = Math.ceil(height * scale);
+  const ctx = out.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.translate(margin - left, margin - top);
+  const skipOffscreen = canvas.skipOffscreen;
+  try {
+    canvas.skipOffscreen = false;
+    for (const obj of objects) obj.render(ctx);
+  } finally {
+    canvas.skipOffscreen = skipOffscreen;
+  }
+  ctx.resetTransform();
+  return out;
+}
+
+// A single PDF page with one JPEG image. Blob sizes give byte offsets for xref.
+function boardPdf(jpeg, width, height) {
+  const ratio = 842 / Math.max(width, height);
+  const w = (width * ratio).toFixed(2);
+  const h = (height * ratio).toFixed(2);
+  const draw = 'q\n' + w + ' 0 0 ' + h + ' 0 0 cm\n/Board Do\nQ\n';
+  const parts = [new Blob(['%PDF-1.4\n'])];
+  let offset = parts[0].size;
+  const entries = ['0000000000 65535 f \n'];
+  function addObject(...body) {
+    const part = new Blob([entries.length + ' 0 obj\n', ...body, '\nendobj\n']);
+    entries.push(String(offset).padStart(10, '0') + ' 00000 n \n');
+    parts.push(part);
+    offset += part.size;
+  }
+  addObject('<< /Type /Catalog /Pages 2 0 R >>');
+  addObject('<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  addObject('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + w + ' ' + h +
+    '] /Resources << /XObject << /Board 4 0 R >> >> /Contents 5 0 R >>');
+  addObject('<< /Type /XObject /Subtype /Image /Width ' + width + ' /Height ' + height +
+    ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.size +
+    ' >>\nstream\n', jpeg, '\nendstream');
+  addObject('<< /Length ' + draw.length + ' >>\nstream\n', draw, 'endstream');
+  parts.push('xref\n0 ' + entries.length + '\n', ...entries,
+    'trailer\n<< /Size ' + entries.length + ' /Root 1 0 R >>\nstartxref\n' + offset + '\n%%EOF\n');
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+async function downloadBoard(format) {
   if (boardAccess !== 'ready') return;
   closeBoardMenu();
   const board = currentBoard();
+  const pdf = format === 'PDF';
   try {
-    const rendered = canvas.toCanvasElement(2);
-    const out = document.createElement('canvas');
-    out.width = rendered.width;
-    out.height = rendered.height;
+    const out = pdf ? renderBoardForPdf() : canvas.toCanvasElement(2);
+    if (!out) {
+      showToast('На доске нет рисунков или текста для сохранения');
+      return;
+    }
     const ctx = out.getContext('2d');
+    ctx.globalCompositeOperation = 'destination-over';
     ctx.fillStyle = getComputedStyle(canvasWrap).getPropertyValue('--board-background').trim();
     ctx.fillRect(0, 0, out.width, out.height);
-    ctx.drawImage(rendered, 0, 0);
-
-    out.toBlob((blob) => {
-      if (!blob) {
-        showToast('Не удалось сохранить PNG', 'error');
-        return;
-      }
-      const safeName = board.name.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'board';
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(blob);
-      link.href = url;
-      link.download = safeName + '.png';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1200);
-      showToast('PNG сохранён');
-    }, 'image/png');
+    const mime = pdf ? 'image/jpeg' : 'image/png';
+    const image = await new Promise(resolve => out.toBlob(resolve, mime, 0.97));
+    if (!image || image.type !== mime) throw new Error('Не удалось создать изображение');
+    const blob = pdf ? boardPdf(image, out.width, out.height) : image;
+    const safeName = board.name.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'board';
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = safeName + '.' + format.toLowerCase();
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    showToast(format + ' сохранён');
   } catch (err) {
     console.error(err);
-    showToast('Не удалось сохранить PNG', 'error');
+    showToast('Не удалось сохранить ' + format, 'error');
   }
-});
+}
+
+downloadPngBtn.addEventListener('click', () => downloadBoard('PNG'));
+downloadPdfBtn.addEventListener('click', () => downloadBoard('PDF'));
 
 // src/board/core/startup.js
 /* ---------- Resize & init ---------- */
